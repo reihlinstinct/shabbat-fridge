@@ -39,7 +39,7 @@ jobs:
           done
           echo 'Synthetic preview failed to start'
           exit 1
-      - uses: reihlinstinct/repo-checks/actions/a11y@aee03b060c7b844b28e9767d8634b87f82cb4896
+      - uses: reihlinstinct/repo-checks/actions/a11y@ff8c2514464e69cb3c08dd02a8469fd29c5f91e6
         with:
           browser-runtime: preinstalled
           base-url: http://127.0.0.1:8765/
