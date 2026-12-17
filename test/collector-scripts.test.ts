@@ -98,7 +98,7 @@ describe('scripts/collect-encrypted.ts (subprocess)', () => {
           return Response.json({items: [{locationId: 'CANARY-LOCATION'}]});
         }
         if (new URL(url).pathname === '/v1/locations/CANARY-LOCATION') {
-          return new Response('CANARY-BODY', {status: 403});
+          return new Response('CANARY-BODY', {status: 418});
         }
         throw new Error('CANARY-UNEXPECTED-PATH');
       };
@@ -109,7 +109,7 @@ describe('scripts/collect-encrypted.ts (subprocess)', () => {
       LOGS_PUBLIC_KEY_FILE: join(ROOT, 'config/logs.pub'), CHUNK_DIR: join(root, 'chunks'), CURSOR_OUT: join(root, 'cursor'),
     });
     expect(r.status).toBe(1);
-    expect(r.stdout).toBe('collector failed: smartthings-http-location-403\n');
+    expect(r.stdout).toBe('collector failed: smartthings-http-location-418\n');
     expect(r.stderr).toBe('');
     expect(existsSync(join(root, 'chunks')) || existsSync(join(root, 'cursor'))).toBe(false);
   });
