@@ -5,7 +5,7 @@
 import { gzipSync } from 'node:zlib';
 import { eventKey } from './collect.js';
 import { DEFAULT_BUCKET } from './logcrypt.js';
-import type { HistoryEvent } from './smartthings.js';
+import { collectorHttpCode, type HistoryEvent } from './smartthings.js';
 
 export const HOUR_MS = 3600 * 1000;
 /** Event times further than this in the future are ignored for the cursor. */
@@ -98,11 +98,11 @@ export function nextCursor(old: string | undefined, included: RecordEvent[], lef
   return next === -Infinity ? undefined : new Date(next).toISOString();
 }
 
-/** The fixed code printed for any error: a CodedError keeps its code, SmartThings client errors map to a status class, anything else is `internal`. */
+/** The fixed code printed for any error: a CodedError keeps its code, SmartThings collector HTTP failures supply fixed operation and status codes, anything else is `internal`. */
 export function errorCode(e: unknown): string {
   if (e instanceof CodedError) return e.code;
-  const m = e instanceof Error ? /^SmartThings .* failed with HTTP (\d)\d\d$/.exec(e.message) : null;
-  if (m) return `smartthings-http-${m[1]}xx`;
+  const http = collectorHttpCode(e);
+  if (http !== undefined) return http;
   if (e instanceof Error && /^SmartThings .* returned a non-JSON response/.test(e.message)) return 'smartthings-bad-response';
   return 'internal';
 }

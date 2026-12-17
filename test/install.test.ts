@@ -54,7 +54,7 @@ describe('SmartThings client', () => {
       seen = new Headers(init?.headers);
       return new Response(`{"error":"echo ${secret}"}`, { status: 401 });
     });
-    await expect(st.locations()).rejects.toThrow(/HTTP 401/);
+    await expect(st.locations()).rejects.toThrow(/^smartthings-http-locations-401$/);
     await st.locations().catch((e: Error) => expect(e.message).not.toContain(secret));
     expect(seen!.get('authorization')).toBe(`Bearer ${secret}`);
   });
