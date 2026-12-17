@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { newKey, seal } from '../src/statecrypt.js';
 import { BranchStore } from '../src/branchstore.js';
 
 const ROOT = resolve('.');
@@ -78,5 +80,37 @@ describe('scripts/collector-rotate.ts (subprocess)', () => {
       expect(r.stdout + r.stderr).not.toMatch(/CANARY/);
       expect(existsSync(out)).toBe(false);
     }
+  });
+});
+
+
+describe('scripts/collect-encrypted.ts (subprocess)', () => {
+  it('prints only fixed operation and status, and writes nothing after an HTTP failure', () => {
+    const { root, work } = setup();
+    const fixture = join(root, 'mock-fetch.mjs');
+    const state = join(root, 'state.json');
+    const key = newKey();
+    writeFileSync(state, JSON.stringify(seal({ clientId: 'CANARY-CLIENT', clientSecret: 'CANARY-SECRET', refreshToken: 'CANARY-REFRESH', obtainedAt: '2026-01-01T00:00:00Z' }, key)));
+    writeFileSync(fixture, `
+      globalThis.fetch = async (url, init) => {
+        if (init.method !== 'GET' || init.headers.Authorization !== 'Bearer CANARY-ACCESS') throw new Error('CANARY-REQUEST');
+        if (new URL(url).pathname === '/v1/locations') {
+          return Response.json({items: [{locationId: 'CANARY-LOCATION'}]});
+        }
+        if (new URL(url).pathname === '/v1/locations/CANARY-LOCATION') {
+          return new Response('CANARY-BODY', {status: 403});
+        }
+        throw new Error('CANARY-UNEXPECTED-PATH');
+      };
+    `);
+    const r = run('collect-encrypted.ts', [], work, {
+      NODE_OPTIONS: `--import=${pathToFileURL(fixture).href}`,
+      ST_TOKEN: 'CANARY-ACCESS', STATE_FILE: state, STATE_KEY: key,
+      LOGS_PUBLIC_KEY_FILE: join(ROOT, 'config/logs.pub'), CHUNK_DIR: join(root, 'chunks'), CURSOR_OUT: join(root, 'cursor'),
+    });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toBe('collector failed: smartthings-http-location-403\n');
+    expect(r.stderr).toBe('');
+    expect(existsSync(join(root, 'chunks')) || existsSync(join(root, 'cursor'))).toBe(false);
   });
 });

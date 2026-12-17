@@ -237,9 +237,9 @@ describe('review follow-ups', () => {
     expect(log.every((l) => l.method === 'GET')).toBe(true);
     expect(new Set(log.map((l) => l.path))).toEqual(new Set(['/locations', '/locations/L1', '/devices', '/devices/D1/status', '/rules', '/rules/R1', '/history/devices']));
   });
-  it('error codes: status class, bad response, coded, internal', () => {
-    expect(errorCode(new Error('SmartThings GET /devices failed with HTTP 503'))).toBe('smartthings-http-5xx');
-    expect(errorCode(new Error('SmartThings GET /devices failed with HTTP 401'))).toBe('smartthings-http-4xx');
+  it('public error codes do not trust an arbitrary HTTP exception message', () => {
+    expect(errorCode(new Error('SmartThings GET /devices/CANARY failed with HTTP 503'))).toBe('internal');
+    expect(errorCode(new Error('smartthings-http-device-status-401'))).toBe('internal');
     expect(errorCode(new Error('SmartThings GET /x returned a non-JSON response (HTTP 200)'))).toBe('smartthings-bad-response');
     expect(errorCode(new CodedError('fit-stall'))).toBe('fit-stall');
     expect(errorCode(new Error('CANARY'))).toBe('internal');

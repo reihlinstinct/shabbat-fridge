@@ -2,6 +2,7 @@
 // network error) are retried with a bounded delay budget; 4xx and non-GET
 // calls are never retried. Error text stays status-only — no response bodies.
 import { describe, expect, it } from 'vitest';
+import { errorCode } from '../src/record.js';
 import { SmartThings, type Fetch } from '../src/smartthings.js';
 
 const fakeResponse = (status: number, body = '{"items": []}') =>
@@ -34,14 +35,14 @@ describe('SmartThings retry on transient failures', () => {
 
   it('gives up after the bounded attempts and keeps the status-only error', async () => {
     const { st, calls, sleeps } = harness([fakeResponse(500), fakeResponse(500), fakeResponse(503)]);
-    await expect(st.locations()).rejects.toThrow('SmartThings GET /locations failed with HTTP 503');
+    await expect(st.locations()).rejects.toThrow('smartthings-http-locations-503');
     expect(calls).toHaveLength(3);
     expect(sleeps).toEqual([15_000, 45_000]);
   });
 
   it('never retries a 4xx', async () => {
     const { st, calls, sleeps } = harness([fakeResponse(403)]);
-    await expect(st.locations()).rejects.toThrow('SmartThings GET /locations failed with HTTP 403');
+    await expect(st.locations()).rejects.toThrow('smartthings-http-locations-403');
     expect(calls).toHaveLength(1);
     expect(sleeps).toEqual([]);
   });
@@ -70,5 +71,33 @@ describe('SmartThings retry on transient failures', () => {
     const { st, calls } = harness([fakeResponse(200, 'not json at all')]);
     await expect(st.locations()).rejects.toThrow('returned a non-JSON response (HTTP 200)');
     expect(calls).toHaveLength(1);
+  });
+});
+
+
+describe('public collector HTTP diagnostics', () => {
+  const calls: Array<[string, (st: SmartThings) => Promise<unknown>]> = [
+    ['locations', (st) => st.locations()],
+    ['location', (st) => st.location('CANARY-LOCATION')],
+    ['devices', (st) => st.devices()],
+    ['device-status', (st) => st.deviceStatus('CANARY-DEVICE')],
+    ['rules', (st) => st.rules('CANARY-LOCATION')],
+    ['rule', (st) => st.rule('CANARY-LOCATION', 'CANARY-RULE')],
+    ['device-history', (st) => st.deviceHistoryResult('CANARY-LOCATION', 'CANARY-DEVICE')],
+  ];
+  for (const [name, call] of calls) {
+    it(`maps ${name} to a fixed operation without reading a failed response body`, async () => {
+      const body = { read: false };
+      const response = { ok: false, status: 429, text: async () => { body.read = true; return 'CANARY-BODY'; } } as Response;
+      const { st } = harness([response]);
+      const error = await call(st).catch((e: unknown) => e);
+      expect(errorCode(error)).toBe(`smartthings-http-${name}-429`);
+      expect(String(error)).not.toContain('CANARY');
+      expect(body.read).toBe(false);
+    });
+  }
+  it('maps an unlisted status to other', async () => {
+    const { st } = harness([fakeResponse(418)]);
+    expect(errorCode(await st.locations().catch((e: unknown) => e))).toBe('smartthings-http-locations-other');
   });
 });
