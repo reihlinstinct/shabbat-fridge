@@ -96,8 +96,13 @@ describe('public collector HTTP diagnostics', () => {
       expect(body.read).toBe(false);
     });
   }
-  it('maps an unlisted status to other', async () => {
-    const { st } = harness([fakeResponse(418)]);
+  it.each([300, 402, 418, 499, 599])('keeps a bounded integer HTTP status (%s)', async (status) => {
+    const { st } = harness([fakeResponse(status), fakeResponse(status), fakeResponse(status)]);
+    expect(errorCode(await st.locations().catch((e: unknown) => e))).toBe(`smartthings-http-locations-${status}`);
+  });
+  it.each([0, 299, 600, 403.5, Number.NaN, 'CANARY-STATUS'])('maps an invalid failure status (%s) to other', async (status) => {
+    const response = { ok: false, status } as Response;
+    const { st } = harness([response, response, response]);
     expect(errorCode(await st.locations().catch((e: unknown) => e))).toBe('smartthings-http-locations-other');
   });
 });

@@ -42,14 +42,16 @@ const RETRY_DELAYS_MS = [15_000, 45_000] as const;
 
 const COLLECTOR_OPERATIONS = ['locations', 'location', 'devices', 'device-status', 'rules', 'rule', 'device-history'] as const;
 type CollectorOperation = (typeof COLLECTOR_OPERATIONS)[number];
-const PUBLIC_HTTP_STATUSES: ReadonlySet<number> = new Set([400, 401, 403, 404, 405, 408, 409, 410, 422, 429, 500, 502, 503, 504]);
+// Only the numeric Response.status may be logged. Include nonstandard HTTP
+// failure codes used by gateways; never interpolate arbitrary values.
+const isPublicHttpStatus = (status: number): boolean => Number.isInteger(status) && status >= 300 && status <= 599;
 
 class CollectorHttpError extends Error {
   readonly #code: string;
 
   constructor(operation: CollectorOperation, status: number) {
     const name = COLLECTOR_OPERATIONS.includes(operation) ? operation : 'unknown';
-    const allowedStatus = PUBLIC_HTTP_STATUSES.has(status) ? status : 'other';
+    const allowedStatus = isPublicHttpStatus(status) ? status : 'other';
     const code = `smartthings-http-${name}-${allowedStatus}`;
     super(code);
     this.#code = code;
