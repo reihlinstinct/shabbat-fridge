@@ -110,6 +110,35 @@ describe('offline local telemetry', () => {
     expect(() => spool.read(keys.privateKey)).toThrow('local-storage-unsafe');
   });
 
+  it('rejects sparse fixture and segment arrays without contaminating the journal', () => {
+    const sparse = [row];
+    sparse.length = 2;
+    expect(() => spool.append(list(sparse), keys.publicKey)).toThrow('invalid-local-record');
+    expect(() => playback(sparse, end, spool, keys.publicKey)).toThrow('invalid-local-record');
+    expect(readdirSync(dir)).toEqual([]);
+    playback([row], start, spool, keys.publicKey);
+    expect(replayRecords(spool.read(keys.privateKey))).toEqual([row]);
+  });
+
+  it('reads and prunes safely over a lowered quota, while writes still fail closed', () => {
+    playback([row], start, spool, keys.publicKey);
+    playback([{ ...row, seq: 1 }], end, spool, keys.publicKey);
+    const lowered = new LocalSpool(dir, LOCAL_SEGMENT_BYTES);
+    expect(() => playback([row], end, lowered, keys.publicKey)).toThrow('local-spool-full');
+    expect(lowered.read(keys.privateKey)).toHaveLength(2);
+    expect(lowered.prune(keys.privateKey, end, 30_000)).toBe(1);
+    expect(lowered.read(keys.privateKey)).toHaveLength(1);
+  });
+
+  it('discards late observations instead of creating overlapping Wh intervals', () => {
+    const k = (seq: number, minute: string, value: number) => ({ ...row, seq,
+      observedAt: `2026-01-01T00:${minute}:00.000Z`, value });
+    const records = [k(0, '00', 100), k(1, '20', 120), k(2, '10', 110), k(3, '30', 130)];
+    const { intervals } = localEnergy(localSegment(list(records)).records, 25 * 60_000);
+    expect(intervals.map(x => x.wh)).toEqual([20, 10]);
+    expect(intervals[0]!.to).toBe(intervals[1]!.from);
+  });
+
   it('does not bridge a gap, stale sample, epoch change, rollback, or derive energy from watts', () => {
     const rows = [row, { ...row, seq: 1, value: 12349, observedAt: end },
       { epoch: 0, seq: 2, observedAt: end, field: 'energyTotal', unit: 'Wh', quality: 'gap' },

@@ -121,7 +121,7 @@ export class LocalSpool {
 
   /** The durable journal is the checkpoint: replay committed segments, then dedupe by stream ID. */
   read(privateKey: string): LocalSegment[] {
-    return this.withLock(() => inventory(this.dir, this.maxBytes).files.map((name) => this.readOne(name, privateKey)));
+    return this.withLock(() => inventory(this.dir, maxBudget).files.map((name) => this.readOne(name, privateKey)));
   }
 
   /** Age uses authenticated ingestion time, not mtime or filename. Validate all files before removing any. */
@@ -129,7 +129,7 @@ export class LocalSpool {
     if (!instant(now) || !Number.isSafeInteger(retentionMs) || retentionMs < 1) throw new LocalError('invalid-local-record');
     const cutoff = Date.parse(now) - retentionMs;
     return this.withLock(() => {
-      const expired = inventory(this.dir, this.maxBytes).files.filter((name) => Date.parse(this.readOne(name, privateKey).ingestedAt) < cutoff);
+      const expired = inventory(this.dir, maxBudget).files.filter((name) => Date.parse(this.readOne(name, privateKey).ingestedAt) < cutoff);
       for (const name of expired) unlinkSync(join(this.dir, name));
       if (expired.length) syncDir(this.dir);
       return expired.length;

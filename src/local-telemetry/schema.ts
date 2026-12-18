@@ -50,10 +50,15 @@ export function localRecord(x: unknown): LocalRecord {
     ...(value === undefined ? {} : { value: value as LocalRecord['value'] }) };
 }
 
+/** Validate every slot rather than skipping holes while mapping an array. */
+export function denseLocalRecords(rows: readonly unknown[]): LocalRecord[] {
+  return Array.from(rows, (value, index) => Object.hasOwn(rows, index) ? localRecord(value) : invalid());
+}
+
 export function localSegment(x: unknown): LocalSegment {
   if (!object(x) || Object.keys(x).length !== 4 || x.format !== LOCAL_FORMAT || x.source !== SOURCE_ID
       || !instant(x.ingestedAt) || !Array.isArray(x.records) || x.records.length < 1 || x.records.length > MAX_RECORDS) return invalid();
-  return { format: LOCAL_FORMAT, source: SOURCE_ID, ingestedAt: x.ingestedAt, records: x.records.map(localRecord) };
+  return { format: LOCAL_FORMAT, source: SOURCE_ID, ingestedAt: x.ingestedAt, records: denseLocalRecords(x.records) };
 }
 
 /** Playback recovery dedupes stable stream identities, not timestamps or payload text. */
