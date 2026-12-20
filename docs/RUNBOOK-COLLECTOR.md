@@ -6,6 +6,13 @@ For the owner and for whoever operates the repository. Design and reasons: docs/
 - The newest commit on branch `logs` should be less than about 2 hours old: `https://github.com/reihlinstinct/shabbat-fridge/commits/logs` (no login needed). Instinct also checks this every 2 hours and reports when it is older than 3 hours.
 - The `collector` workflow runs hourly. A failed run opens one issue labelled `collector-alert` (run link only, at most one comment per day). The run log shows fixed text only. An HTTP failure shows a fixed operation and an integer HTTP status in 300-599, for example `smartthings-http-device-history-429`. `other` means there was no valid integer status in that range. Compare statuses before assuming a cause: 401 is an auth rejection, 403 is a refusal, 404 or 410 can indicate an unavailable endpoint, and 429 indicates rate limiting. Do not use the collector refresh state to reproduce a failure.
 
+## SmartThings cloud access blocked (HTTP 402)
+An HTTP 402 means the cloud API rejected the request. A valid token can still receive this response. [Samsung lists missing or lapsed API access and exhausted plan quotas](https://developer.smartthings.com/docs/service-integrations/troubleshoot). Do not repeatedly dispatch runs or rotate a token for this error.
+
+The first 402 fails the run and labels the open collector incident `collector-plan-blocked` (or opens one with that label). While it is open with both collector labels, later runs stop before entering the collector environment or making a SmartThings request. The run summary says it was paused, not that logging recovered. Local telemetry code and SmartThings app routines are not touched.
+
+Keep the incident open and the label in place until API access and usage are confirmed in the SmartThings Developer Center. To make one recovery check, temporarily set `COLLECTOR_ENABLED` away from `true` while investigating. When ready to resume, remove only the `collector-plan-blocked` label, restore the enable switch, and verify that the next collector run produces a fresh `logs` commit. If 402 recurs, it pauses again. Do not close the incident on a skipped run.
+
 ## Stop it
 Set the repository variable `COLLECTOR_ENABLED` to anything other than `true` (Settings, Secrets and variables, Actions, Variables). The `collect` job is then skipped on the next schedule. To stop for longer, also disable the workflow in the Actions tab. The `keepalive` workflow re-enables a workflow GitHub disabled for inactivity, so disable `keepalive` too if the stop must hold.
 

@@ -85,16 +85,22 @@ describe('scripts/collector-rotate.ts (subprocess)', () => {
 
 
 describe('scripts/collect-encrypted.ts (subprocess)', () => {
-  it('prints only fixed operation and status, and writes nothing after an HTTP failure', () => {
+  it.each([418, 402])('prints a fixed code and only latches a real 402 (%d)', (status) => {
     const { root, work } = setup();
     const fixture = join(root, 'mock-fetch.mjs');
     const state = join(root, 'state.json');
     const key = newKey();
+    const output = join(root, 'output');
+    const calls = join(root, 'calls');
+    writeFileSync(output, '');
     writeFileSync(state, JSON.stringify(seal({ clientId: 'CANARY-CLIENT', clientSecret: 'CANARY-SECRET', refreshToken: 'CANARY-REFRESH', obtainedAt: '2026-01-01T00:00:00Z' }, key)));
     writeFileSync(fixture, `
+      import { appendFileSync } from 'node:fs';
       globalThis.fetch = async (url, init) => {
+        appendFileSync(${JSON.stringify(calls)}, 'call\\n');
         if (init.method !== 'GET' || init.headers.Authorization !== 'Bearer CANARY-ACCESS') throw new Error('CANARY-REQUEST');
         if (new URL(url).pathname === '/v1/locations') {
+          if (${status} === 402) return new Response('CANARY-BODY', {status: 402});
           return Response.json({items: [{locationId: 'CANARY-LOCATION'}]});
         }
         if (new URL(url).pathname === '/v1/locations/CANARY-LOCATION') {
@@ -104,12 +110,14 @@ describe('scripts/collect-encrypted.ts (subprocess)', () => {
       };
     `);
     const r = run('collect-encrypted.ts', [], work, {
-      NODE_OPTIONS: `--import=${pathToFileURL(fixture).href}`,
+      NODE_OPTIONS: `--import=${pathToFileURL(fixture).href}`, GITHUB_ACTIONS: 'true', GITHUB_OUTPUT: output,
       ST_TOKEN: 'CANARY-ACCESS', STATE_FILE: state, STATE_KEY: key,
       LOGS_PUBLIC_KEY_FILE: join(ROOT, 'config/logs.pub'), CHUNK_DIR: join(root, 'chunks'), CURSOR_OUT: join(root, 'cursor'),
     });
     expect(r.status).toBe(1);
-    expect(r.stdout).toBe('collector failed: smartthings-http-location-418\n');
+    expect(r.stdout).toBe(`collector failed: smartthings-http-${status === 402 ? 'locations' : 'location'}-${status}\n`);
+    expect(readFileSync(output, 'utf8')).toBe(status === 402 ? 'plan_blocked=true\n' : '');
+    expect(readFileSync(calls, 'utf8')).toBe(status === 402 ? 'call\n' : 'call\ncall\n');
     expect(r.stderr).toBe('');
     expect(existsSync(join(root, 'chunks')) || existsSync(join(root, 'cursor'))).toBe(false);
   });

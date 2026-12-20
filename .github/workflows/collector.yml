@@ -25,8 +25,40 @@ concurrency:
   group: collector
   cancel-in-progress: false
 jobs:
-  collect:
+  plan-gate:
     if: ${{ vars.COLLECTOR_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      issues: read
+    outputs:
+      paused: ${{ steps.plan-pause.outputs.paused }}
+    steps:
+      - name: Guard (repository, event and branch)
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REPOSITORY" = "reihlinstinct/shabbat-fridge" ]
+          [ "$GITHUB_REF" = "refs/heads/main" ]
+          case "$GITHUB_EVENT_NAME" in schedule|workflow_dispatch|repository_dispatch) ;; *) exit 1 ;; esac
+      - name: Check for an open SmartThings API plan incident
+        id: plan-pause
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          json=$(printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' "$GH_TOKEN" |
+            curl -fsS --max-time 10 -K - "$api/issues?state=open&labels=collector-alert,collector-plan-blocked&per_page=100")
+          paused=$(jq -er 'if type == "array" then any(.[]; has("pull_request") | not) | tostring else error("invalid issue response") end' <<<"$json")
+          printf 'paused=%s\n' "$paused" >>"$GITHUB_OUTPUT"
+          if [ "$paused" = true ]; then
+            printf '%s\n' 'Cloud collector paused: open SmartThings API plan incident. No SmartThings request made.' >>"$GITHUB_STEP_SUMMARY"
+          fi
+  collect:
+    needs: plan-gate
+    if: ${{ vars.COLLECTOR_ENABLED == 'true' && needs.plan-gate.outputs.paused == 'false' }}
+    outputs:
+      plan_blocked: ${{ steps.collect.outputs.plan_blocked }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: collector
@@ -110,7 +142,7 @@ jobs:
         run: npx --no-install tsx scripts/store.ts write-state
   alert:
     needs: collect
-    if: failure()
+    if: ${{ always() && needs.collect.result == 'failure' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -120,6 +152,7 @@ jobs:
         id: alert
         env:
           GH_TOKEN: ${{ github.token }}
+          PLAN_BLOCKED: ${{ needs.collect.outputs.plan_blocked }}
         run: |
           set -euo pipefail
           [ "$GITHUB_REPOSITORY" = "reihlinstinct/shabbat-fridge" ]
@@ -131,7 +164,22 @@ jobs:
           if ! call "$api/labels/collector-alert" >/dev/null; then
             call -X POST "$api/labels" -d '{"name":"collector-alert","color":"B60205","description":"Automated collector failure alert"}' >/dev/null || true
           fi
-          num=$(call "$api/issues?state=open&labels=collector-alert&per_page=1" | jq -r '.[0].number // empty')
+          num=$(call "$api/issues?state=open&labels=collector-alert&per_page=100" | jq -r '[.[] | select(has("pull_request") | not)][0].number // empty')
+          if [ "$PLAN_BLOCKED" = true ]; then
+            reason="SmartThings returned HTTP 402. Cloud collection is paused until the API plan and usage are checked. Do not repeatedly run the collector or rotate its token for this error. See docs/RUNBOOK-COLLECTOR.md. Failed run: $run"
+            printf '%s\n' "$reason" >>"$GITHUB_STEP_SUMMARY"
+            if ! call "$api/labels/collector-plan-blocked" >/dev/null; then
+              call -X POST "$api/labels" -d '{"name":"collector-plan-blocked","color":"D93F0B","description":"Pause cloud collection until SmartThings API plan is checked"}' >/dev/null ||
+                call "$api/labels/collector-plan-blocked" >/dev/null
+            fi
+            if [ -z "$num" ]; then
+              call -X POST "$api/issues" -d "$(jq -n --arg b "$reason" '{title:"Collector paused after SmartThings HTTP 402",body:$b,labels:["collector-alert","collector-plan-blocked"]}')" >/dev/null
+            elif ! call "$api/issues/$num/labels" | jq -e 'any(.[]; .name == "collector-plan-blocked")' >/dev/null; then
+              call -X POST "$api/issues/$num/labels" -d '{"labels":["collector-plan-blocked"]}' >/dev/null
+              call -X POST "$api/issues/$num/comments" -d "$(jq -n --arg b "$reason" '{body:$b}')" >/dev/null
+            fi
+            exit 0
+          fi
           if [ -z "$num" ]; then
             call -X POST "$api/issues" -d "$(jq -n --arg b "The collector run failed: $run" '{title:"Collector run failed",body:$b,labels:["collector-alert"]}')" >/dev/null
           else
