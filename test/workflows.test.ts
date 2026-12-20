@@ -1,4 +1,6 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
@@ -99,8 +101,8 @@ describe('collector and keepalive (strict)', () => {
           expect(t).not.toMatch(/secrets\[/);
         }
       });
-      it('passes github.token only to the push, read, alert and enable steps', () => {
-        const allowedIds = new Set(['read', 'push-state', 'push-logs', 'push-cursor', 'alert', 'enable']);
+      it('passes github.token only to the push, read, alert, enable and plan gate steps', () => {
+        const allowedIds = new Set(['read', 'push-state', 'push-logs', 'push-cursor', 'alert', 'enable', 'plan-pause']);
         for (const { step } of all) if (stepText(step).includes('github.token')) expect(allowedIds.has(step.id ?? ''), String(step.id)).toBe(true);
       });
       it('uses actions/checkout with persist-credentials false and no cache input', () => {
@@ -143,7 +145,63 @@ describe('collector and keepalive (strict)', () => {
       expect(JSON.stringify(alert)).not.toContain('secrets.');
       expect(alert.steps!.some((s) => s.uses?.startsWith('actions/checkout'))).toBe(false);
       expect(alert.needs).toBe('collect');
-      expect(alert.if).toBe('failure()');
+      expect(alert.if).toBe("${{ always() && needs.collect.result == 'failure' }}");
+    });
+    it('checks the plan latch before the collector environment or any secret can be used', () => {
+      const gate = wf.jobs!['plan-gate']!;
+      expect(gate.permissions).toEqual({ issues: 'read' });
+      expect(gate.environment).toBeUndefined();
+      expect(JSON.stringify(gate)).not.toMatch(/secrets\.|actions\/checkout/);
+      expect(collect.needs).toBe('plan-gate');
+      expect(collect.if).toContain("needs.plan-gate.outputs.paused == 'false'");
+      expect(collect.outputs).toEqual({ plan_blocked: '${{ steps.collect.outputs.plan_blocked }}' });
+      expect(alert.steps![0]!.env?.PLAN_BLOCKED).toBe('${{ needs.collect.outputs.plan_blocked }}');
+    });
+    it('blocks on an open incident, ignores PRs, and fails closed on an invalid issue response', () => {
+      const script = wf.jobs!['plan-gate']!.steps!.find((s) => s.id === 'plan-pause')!.run!;
+      const d = mkdtempSync(join(tmpdir(), 'plan-gate-'));
+      try {
+        writeFileSync(join(d, 'curl'), '#!/bin/sh\ncat >/dev/null\nprintf "%s" "$MOCK_ISSUES"\n', { mode: 0o700 });
+        for (const [payload, paused] of [['[]', false], ['[{"pull_request":{}}]', false], ['[{"number":137}]', true], ['{"message":"error"}', null]] as const) {
+          const out = join(d, 'out');
+          const summary = join(d, 'summary');
+          writeFileSync(out, '');
+          writeFileSync(summary, '');
+          const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${d}:${process.env.PATH}`, GITHUB_REPOSITORY: 'reihlinstinct/shabbat-fridge', GH_TOKEN: 'CANARY-TOKEN', GITHUB_OUTPUT: out, GITHUB_STEP_SUMMARY: summary, MOCK_ISSUES: payload } });
+          expect(r.status).toBe(paused === null ? 5 : 0);
+          expect(readFileSync(out, 'utf8')).toBe(paused === null ? '' : `paused=${paused}\n`);
+          expect(readFileSync(summary, 'utf8').includes('No SmartThings request made.')).toBe(paused === true);
+          expect(r.stdout + r.stderr).not.toContain('CANARY-TOKEN');
+        }
+      } finally { rmSync(d, { recursive: true, force: true }); }
+    });
+    it('adds a plan pause and one incident comment only on the first 402 transition', () => {
+      const script = alert.steps![0]!.run!;
+      const d = mkdtempSync(join(tmpdir(), 'plan-alert-'));
+      try {
+        writeFileSync(join(d, 'curl'), `#!/bin/sh
+cat >/dev/null
+case "$*" in
+  *'/labels/collector-alert'|*'/labels/collector-plan-blocked') printf '{}' ;;
+  *'issues?state=open&labels=collector-alert'*) printf '[{"number":137}]' ;;
+  *'/issues/137/labels -d '*) printf 'label\\n' >>"$MOCK_WRITES"; touch "$MOCK_LATCH"; printf '{}' ;;
+  *'/issues/137/labels'*) if [ -f "$MOCK_LATCH" ]; then printf '[{"name":"collector-plan-blocked"}]'; else printf '[]'; fi ;;
+  *'/issues/137/comments -d '*) printf 'comment\\n' >>"$MOCK_WRITES"; printf '{}' ;;
+  *) exit 4 ;;
+esac
+`, { mode: 0o700 });
+        const writes = join(d, 'writes');
+        const summary = join(d, 'summary');
+        writeFileSync(writes, '');
+        writeFileSync(summary, '');
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: `${d}:${process.env.PATH}`, GITHUB_REPOSITORY: 'reihlinstinct/shabbat-fridge', GITHUB_SERVER_URL: 'https://github.com', GITHUB_RUN_ID: '1', GH_TOKEN: 'CANARY-TOKEN', GITHUB_STEP_SUMMARY: summary, PLAN_BLOCKED: 'true', MOCK_LATCH: join(d, 'latched'), MOCK_WRITES: writes } });
+          expect(r.status, r.stderr).toBe(0);
+          expect(r.stdout + r.stderr).not.toContain('CANARY-TOKEN');
+          expect(readFileSync(writes, 'utf8')).toBe('label\ncomment\n');
+        }
+        expect(readFileSync(summary, 'utf8')).toContain('SmartThings returned HTTP 402');
+      } finally { rmSync(d, { recursive: true, force: true }); }
     });
     it('runs the steps in the designed order', () => {
       const ids = collect.steps!.map((s) => s.id).filter(Boolean);

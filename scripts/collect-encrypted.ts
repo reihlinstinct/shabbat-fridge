@@ -4,13 +4,13 @@
  *   CHUNK_DIR (where chunks/<random>.bin goes), CURSOR_OUT (temp file for the next cursor; apply it with apply-cursor.ts after the chunk is pushed).
  * Output is fixed text only. It never prints counts, ids, times or data, and errors print only a fixed code (the run log is public).
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { collectOnce } from '../src/collectrun.js';
 import { readCursor } from '../src/cursorfile.js';
 import { chunkFileName } from '../src/logcrypt.js';
 import { CodedError, errorCode } from '../src/record.js';
-import { SmartThings } from '../src/smartthings.js';
+import { collectorHttpCode, SmartThings } from '../src/smartthings.js';
 
 const need = (k: string): string => process.env[k] || (() => { throw new CodedError(`missing-${k.toLowerCase().replace(/_/g, '-')}`); })();
 try {
@@ -27,5 +27,9 @@ try {
   console.log('chunk written');
 } catch (e) {
   console.log(`collector failed: ${errorCode(e)}`);
+  // Only a genuine, typed SmartThings HTTP 402 can signal a cloud-plan pause.
+  if (process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_OUTPUT && collectorHttpCode(e)?.endsWith('-402')) {
+    appendFileSync(process.env.GITHUB_OUTPUT, 'plan_blocked=true\n');
+  }
   process.exit(1);
 }
